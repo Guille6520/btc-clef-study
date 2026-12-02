@@ -15,6 +15,10 @@ Después se contrasta con **ML clásico**, datos de derivados, estrategias diari
 >
 > **Aviso:** esto no es consejo financiero ni un sistema de trading. Un backtest, aunque salga bien, no garantiza nada.
 
+![Recorrido de 45 s: la pregunta, el método y los resultados con sus gráficos](docs/video/demo.gif)
+
+*Recorrido por la pregunta, el método y los resultados reales del estudio (sin voz). Vídeo en [docs/video/demo.mp4](docs/video/demo.mp4).*
+
 ## La pregunta
 
 Para cada vela de 1 h de BTC, al cierre, se le plantean a Clef preguntas sí/no con respuesta probabilística:
