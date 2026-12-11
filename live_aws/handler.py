@@ -9,6 +9,8 @@ Flujo de cada invocación:
      con el mismo estado, las mismas preguntas y las mismas versiones (source = 'live'). La caché de clef_calls
      hace que una invocación repetida en la misma hora no vuelva a pagar.
   5. Etiqueta resultados y sube la base, un resumen JSON y (una vez al día, o si falta) el informe Markdown.
+     El informe es lo caro: tras un año de registro, la simulación con permutaciones de tpsl tarda ~1 min en
+     un portátil, por eso se rehace una vez al día (REPORT_HOUR_UTC) y no cada hora.
 
 Idempotente: S3 es la fuente de verdad y la copia local se descarta en cada invocación. Pensado para
 concurrencia reservada 1. Una cuota agotada de Workers AI no es un fallo (se registra y se guarda lo que haya);
@@ -263,20 +265,23 @@ def run_once(s3, ssm, event=None, now=None, cfg=None):
     for qs in QSETS:
         summary["qsets"].setdefault(qs, {}).update(counts(con, qset_cfg(cfg, qs, s["model"]), s["model"]))
 
-    report = None
+    con.execute("CHECKPOINT")
+    con.close()
+    # la base se sube ANTES del informe: si el informe tarda demasiado, las llamadas ya pagadas no se pierden
+    s3.upload_file(str(db_path), bucket, s["db_key"])
+
     if event.get("report") or now.hour == s["report_hour"] or not s3_exists(s3, bucket, s["report_key"]):
+        report = None
+        con = duckdb.connect(str(db_path), read_only=True)
         try:
             report = build_report(con, cfg, s["model"], now, summary)
         except Exception as e:
             _err(summary, "informe", e)
-    con.execute("CHECKPOINT")
-    con.close()
-
-    # subir: primero la base (lo valioso), luego el informe y el resumen
-    s3.upload_file(str(db_path), bucket, s["db_key"])
-    if report is not None:
-        s3_put_text(s3, bucket, s["report_key"], report, "text/markdown; charset=utf-8")
-        summary["report_regenerated"] = True
+        finally:
+            con.close()
+        if report is not None:
+            s3_put_text(s3, bucket, s["report_key"], report, "text/markdown; charset=utf-8")
+            summary["report_regenerated"] = True
         iso = now.isocalendar()
         backup_key = f"{s['backup_prefix']}live-{iso[0]}-W{iso[1]:02d}.duckdb"
         if not s3_exists(s3, bucket, backup_key):     # copia semanal que no caduca con el versionado
