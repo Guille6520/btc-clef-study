@@ -1,0 +1,19 @@
+# Configuración de `sam build` / `sam deploy` para el registro en vivo (template.yaml).
+# El bucket de artefactos y el repositorio ECR los crea infra/bootstrap-oidc.yaml; el flujo de despliegue
+# (.github/workflows/deploy.yml) pasa --s3-bucket e --image-repository con el ID de cuenta y AlertEmail.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "btc-clef-live"
+
+[default.build.parameters]
+cached = true
+
+[default.deploy.parameters]
+stack_name = "btc-clef-live"
+region = "eu-south-2"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
+resolve_s3 = false
+resolve_image_repos = false

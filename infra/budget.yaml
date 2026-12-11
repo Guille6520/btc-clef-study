@@ -1,0 +1,46 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Presupuesto mensual de la cuenta para el registro en vivo de btc-clef-study. Se sube UNA vez en la consola de
+  CloudFormation en us-east-1 (N. Virginia): AWS::Budgets::Budget no existe en eu-south-2. El presupuesto
+  es global y cuenta el gasto de todas las regiones.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Correo que recibe los avisos del presupuesto.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+  MonthlyBudgetUSD:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: Presupuesto mensual en USD (aviso al 80 % del gasto real y al 100 % del previsto).
+
+Resources:
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: btc-clef-live-mensual
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUSD
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+

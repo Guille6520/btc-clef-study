@@ -1,0 +1,9 @@
+# Lista blanca: a la imagen solo va el código y la configuración. Nunca .env, datos ni informes.
+*
+!requirements.txt
+!config.toml
+!clefbt/
+!live_aws/__init__.py
+!live_aws/handler.py
+!live_aws/requirements.txt
+**/__pycache__

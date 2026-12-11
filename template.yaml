@@ -1,0 +1,246 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Registro en vivo de Clef sobre BTC (btc-clef-study). Una Lambda por hora pregunta a clef-flash por la
+  última vela cerrada y guarda la base DuckDB, un resumen y el informe en un bucket S3 privado.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Correo para las alarmas (errores, sin invocaciones, cuota agotada).
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+  ReservedConcurrency:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 1
+    Description: >-
+      1 = nunca dos invocaciones a la vez. Pon 0 (sin reserva) si la cuenta nueva tiene un límite de
+      concurrencia de 10 y el despliegue falla con "UnreservedConcurrentExecution below its minimum value".
+  SsmAccountIdParam:
+    Type: String
+    Default: /btc-clef/cloudflare-account-id
+    AllowedPattern: "^/btc-clef/.+"
+  SsmApiTokenParam:
+    Type: String
+    Default: /btc-clef/cloudflare-api-token
+    AllowedPattern: "^/btc-clef/.+"
+  BootstrapDays:
+    Type: Number
+    Default: 60
+    MinValue: 45
+    Description: Días de historia al arrancar con la base vacía (features de 500 h y EMA200, etiquetado H+600).
+  ReportHourUTC:
+    Type: Number
+    Default: 6
+    MinValue: 0
+    MaxValue: 23
+    Description: Hora UTC a la que se rehace el informe Markdown (una vez al día).
+
+Conditions:
+  WithReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+
+Resources:
+  LiveBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          # La base se reescribe cada hora: se guardan como mucho ~2 días de versiones antiguas.
+          # Las copias semanales (backups/) son objetos actuales y no caducan.
+          - Id: CaducarVersionesAntiguas
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 2
+              NewerNoncurrentVersions: 24
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+            ExpiredObjectDeleteMarker: true
+
+  LiveBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LiveBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: SoloHTTPS
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt LiveBucket.Arn
+              - !Sub "${LiveBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  LiveLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}"
+      RetentionInDays: 30
+
+  LiveFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Description: Registro en vivo de Clef (clef-flash, tpsl + dir) sobre BTC, cada hora.
+      PackageType: Image
+      Architectures: [x86_64]
+      # 1769 MB = 1 vCPU completa. El informe diario (simulación con permutaciones) crece con el registro:
+      # ~1 min en un portátil tras un año. Las invocaciones horarias normales tardan segundos.
+      MemorySize: 1769
+      Timeout: 900
+      ReservedConcurrentExecutions: !If [WithReservedConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/btc-clef-live-boundary"
+      LoggingConfig:
+        LogGroup: !Ref LiveLogGroup
+        LogFormat: Text
+      Environment:
+        Variables:
+          LIVE_BUCKET: !Ref LiveBucket
+          LIVE_MODEL: clef-flash
+          SSM_ACCOUNT_ID_PARAM: !Ref SsmAccountIdParam
+          SSM_API_TOKEN_PARAM: !Ref SsmApiTokenParam
+          BOOTSTRAP_DAYS: !Ref BootstrapDays
+          REPORT_HOUR_UTC: !Ref ReportHourUTC
+      EventInvokeConfig:
+        MaximumRetryAttempts: 1          # un reintento; la caché evita pagar dos veces lo ya guardado
+        MaximumEventAgeInSeconds: 3000   # nunca se solapa con la invocación de la hora siguiente
+      Events:
+        CadaHora:
+          Type: Schedule
+          Properties:
+            Description: Minuto 3 de cada hora, con la vela anterior ya cerrada en Binance.
+            Schedule: cron(3 * * * ? *)
+            Enabled: true
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: ObjetosDelBucket
+              Effect: Allow
+              Action: ["s3:GetObject", "s3:PutObject"]
+              Resource: !Sub "${LiveBucket.Arn}/*"
+            - Sid: ListarParaDistinguir404
+              Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt LiveBucket.Arn
+            - Sid: CredencialesCloudflare
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmAccountIdParam}"
+                - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmApiTokenParam}"
+            - Sid: DescifrarSoloViaSSM
+              Effect: Allow
+              Action: kms:Decrypt
+              Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+    Metadata:
+      Dockerfile: live_aws/Dockerfile
+      DockerContext: .
+      DockerTag: python3.12
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-alertas"
+      DisplayName: Registro en vivo Clef
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  ErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-errores"
+      AlarmDescription: La Lambda del registro en vivo ha fallado (Binance, Clef, etiquetado o tiempo agotado).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref LiveFunction
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  NoInvocationsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-sin-invocaciones"
+      AlarmDescription: La Lambda no se ha ejecutado en 3 horas (programación desactivada o rota).
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref LiveFunction
+      Statistic: Sum
+      Period: 10800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+
+  QuotaMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LiveLogGroup
+      FilterPattern: '"QUOTA_EXCEEDED"'
+      MetricTransformations:
+        - MetricNamespace: BtcClefLive
+          MetricName: QuotaExceeded
+          MetricValue: "1"
+          DefaultValue: 0
+
+  QuotaAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-cuota-clef"
+      AlarmDescription: Cuota diaria de Workers AI agotada; se pierden las llamadas de esas horas.
+      Namespace: BtcClefLive
+      MetricName: QuotaExceeded
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+Outputs:
+  BucketName:
+    Description: Bucket con live.duckdb, reports/en-vivo.md, reports/en-vivo.json y backups/ (variable LIVE_BUCKET).
+    Value: !Ref LiveBucket
+  FunctionName:
+    Description: Nombre de la Lambda.
+    Value: !Ref LiveFunction
