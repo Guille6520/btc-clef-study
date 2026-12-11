@@ -1,0 +1,10 @@
+# Versiones exactas de la imagen de la Lambda, probadas con los tests (61 en verde).
+# El estudio local usa requirements.txt sin fijar; la Lambda no debe cambiar de versión sin probar.
+boto3==1.44.23
+ccxt==4.5.97
+duckdb==2.0.1
+numpy==2.4.6
+pandas==3.1.2
+requests==2.34.2
+scikit-learn==1.9.1
+scipy==1.17.1

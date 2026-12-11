@@ -3,9 +3,8 @@
 # ocupan ~390 MB descomprimidos, por encima del límite de 250 MB de los paquetes zip de Lambda.
 FROM public.ecr.aws/lambda/python:3.12
 
-COPY requirements.txt /tmp/req/requirements.txt
-COPY live_aws/requirements.txt /tmp/req/live.txt
-RUN pip install --no-cache-dir -r /tmp/req/requirements.txt -r /tmp/req/live.txt && rm -rf /tmp/req
+COPY live_aws/requirements.lock /tmp/req/requirements.lock
+RUN pip install --no-cache-dir -r /tmp/req/requirements.lock && rm -rf /tmp/req
 
 COPY config.toml ${LAMBDA_TASK_ROOT}/
 COPY clefbt ${LAMBDA_TASK_ROOT}/clefbt
