@@ -113,6 +113,17 @@ Walk-forward por años con embargo de 25 h, hiperparámetros fijos y **reserva c
 **Conclusión provisional:** ni Clef ni un ML clásico con datos públicos dan una estrategia direccional rentable tras costes. Lo realista es
 gestión de riesgo (tendencia y volatilidad objetivo, dimensionado con la volatilidad predicha). Por eso no se lanzó la pasada completa de ~79.000 velas con Clef.
 
+## Registro en vivo en AWS
+
+Todo lo anterior es histórico, y Clef puede haber visto esos años. La prueba sin fuga es preguntarle por velas que aún no existían
+cuando se entrenó: [`live_aws/`](live_aws/README.md) contiene una Lambda que, cada hora, pregunta a clef-flash por la última vela
+cerrada con los dos conjuntos de preguntas (`tpsl` y `dir`), con el mismo estado y las mismas versiones que el backtest, y
+guarda las respuestas en S3. Se despliega con SAM desde GitHub Actions (OIDC, sin claves) y el informe se publicará cada lunes en
+[`docs/en-vivo.md`](docs/en-vivo.md).
+
+**Todavía no está desplegado**: no hay ningún resultado en vivo. El coste previsto está dentro de la capa gratuita de AWS
+(estimación y pasos de configuración en [`live_aws/README.md`](live_aws/README.md)).
+
 ## Limitaciones conocidas
 
 - Clef solo se probó **zero-shot**, con **un** formato de estado y **una** formulación de pregunta (flash en ~2.000 y ~4.000 velas, 27B en ~600). No se puede
@@ -159,7 +170,7 @@ neuronas al día y la cuota es **por cuenta**; si se agota, `run` se detiene lim
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-47 tests, **offline** (velas sintéticas, DuckDB en memoria y respuestas simuladas de Clef: sin red, claves ni datos descargados), y se ejecutan
+61 tests, **offline** (velas sintéticas, DuckDB en memoria y respuestas simuladas de Clef: sin red, claves ni datos descargados), y se ejecutan
 en GitHub Actions en cada push y pull request. Se centran en lo que, si falla, da resultados falsos sin avisar:
 
 - **Etiquetado:** TP/SL/tiempo, entrada en la apertura siguiente, gaps, empates en la misma vela (resueltos con 1m o dejados como `ambiguous`,
@@ -170,6 +181,8 @@ en GitHub Actions en cada push y pull request. Se centran en lo que, si falla, d
 - **Benchmark clásico:** el embargo se respeta, la reserva ciega nunca entra en el entrenamiento, los datos de derivados y los diarios se alinean sin mirar el futuro
   (la instantánea de las 12:05 pertenece a la vela de las 12:00; el dato diario del día D llega con un día de retraso) y las estrategias diarias cobran la posición el día siguiente.
 - **Regla de extremos de RSI:** una posición a la vez y retorno futuro desde la apertura siguiente.
+- **Registro en vivo (Lambda):** arranque con historia reciente, sin pagar dos veces la misma hora, los dos conjuntos de preguntas guardados como `live`,
+  cuota agotada sin perder lo guardado, secretos de SSM que nunca salen en logs ni en S3, y bloqueo geográfico de Binance con un mensaje claro.
 
 Los tests se validaron con *mutaciones*: se introdujeron a propósito 23 errores en copias del código (ignorar el gap, contar el TP al rozarlo,
 mirar el futuro en una feature, quitar el embargo, entrenar con la reserva ciega, filtrar el token…) y **la suite detectó los 23**.
@@ -179,7 +192,7 @@ mirar el futuro en una feature, quitar el embargo, entrenar con la reserva ciega
 ```
 config.toml          parámetros (SL/TP/plazo fijados, costes, umbrales, modelo)
 tests/               suite offline (pytest)
-.github/workflows/   CI: tests en cada push y pull request
+.github/workflows/   CI: tests en cada push y pull request; despliegue del registro en vivo e informe semanal
 clefbt/
   data.py            velas 1h/1m (Binance vía ccxt) y funding
   features.py        features y estado anonimizado para Clef
@@ -190,6 +203,9 @@ clefbt/
   derivs.py          open interest, prima, volumen agresor, DVOL, miedo y avaricia, macro (fuentes gratuitas)
   daily.py           estrategias diarias y carry de funding
   rules.py           reglas de RSI (contraria y continuación) y su robustez
+live_aws/            Lambda del registro en vivo (handler, Dockerfile, guía de puesta en marcha)
+infra/               plantillas de arranque en AWS (OIDC de GitHub y rol de despliegue; presupuesto)
+template.yaml        plantilla SAM del registro en vivo (S3, Lambda, programación, alarmas)
 docs/                resultados, gráficos (img/) y make_charts.py que los genera (requiere matplotlib)
 ```
 
@@ -198,7 +214,7 @@ docs/                resultados, gráficos (img/) y make_charts.py que los gener
 - Gestión de riesgo con la volatilidad predicha: dimensionar posiciones y colocar stops según la volatilidad esperada, y medir la mejora en Sharpe y caída.
 - Simular el fill de órdenes límite (selección adversa) para saber si las comisiones *maker* son alcanzables.
 - Variante del estado de Clef sin mencionar el activo (`state_version` v2) y Clef como *feature* junto al modelo clásico.
-- Registro en vivo cada hora (`clefbt live`), la única validación sin fuga.
+- Desplegar el registro en vivo en AWS (ya preparado en `live_aws/`) y dejarlo correr meses antes de mirar resultados: es la única validación sin fuga.
 - Evaluar la reserva ciega **una sola vez**, cuando haya una estrategia decidida.
 
 ## Licencia
