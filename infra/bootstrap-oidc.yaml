@@ -6,6 +6,11 @@ Description: >-
   bucket de artefactos de SAM y el repositorio ECR de la imagen.
 
 Parameters:
+  GitHubImmutableRepo:
+    Type: String
+    Default: Guille6520@248650424/btc-clef-study@1422334325
+    Description: >-
+      Prefijo inmutable del repositorio (gh api repos/OWNER/REPO/actions/oidc/customization/sub, campo sub_claim_prefix sin "repo:").
   GitHubRepo:
     Type: String
     Default: Guille6520/btc-clef-study
@@ -132,7 +137,10 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 # solo la rama main (push, workflow_dispatch y schedule en main); ni PRs ni otras ramas
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:ref:refs/heads/main"
+                # Formato clásico y formato inmutable (owner@id/repo@id), que GitHub usa por defecto en repos nuevos.
+                token.actions.githubusercontent.com:sub:
+                  - !Sub "repo:${GitHubRepo}:ref:refs/heads/main"
+                  - !Sub "repo:${GitHubImmutableRepo}:ref:refs/heads/main"
       Policies:
         - PolicyName: despliegue-sam
           PolicyDocument:
