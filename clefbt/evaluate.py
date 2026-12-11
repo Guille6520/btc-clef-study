@@ -293,12 +293,17 @@ def report_dir(con, cfg, symbol, model=None, source=None, start=None, end=None):
     print("NOTA: un edge real debería tener AUC claramente > 0,5, correlación fuera de ±(1,96/√n) y media neta > 0 con IC por encima de 0.")
 
 
-def report_to_file(con, cfg, symbol, **kw):
+def report_text(con, cfg, symbol, **kw):
+    """El informe del conjunto de preguntas configurado (tpsl o dir), como texto en vez de por pantalla."""
     buf = io.StringIO()
-    qs = clefmod.question_set(cfg)
     with redirect_stdout(buf):
-        (report_dir if qs == "dir" else report)(con, cfg, symbol, **kw)
-    txt = buf.getvalue()
+        (report_dir if clefmod.question_set(cfg) == "dir" else report)(con, cfg, symbol, **kw)
+    return buf.getvalue()
+
+
+def report_to_file(con, cfg, symbol, **kw):
+    qs = clefmod.question_set(cfg)
+    txt = report_text(con, cfg, symbol, **kw)
     print(txt)
     REPORTS_DIR.mkdir(exist_ok=True)
     path = REPORTS_DIR / f"eval_{qs}_{symbol}_{datetime.now():%Y%m%d_%H%M%S}.txt"

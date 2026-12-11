@@ -27,11 +27,13 @@ def _insert(con, table, df, cols):
     return len(df)
 
 
-def download_candles_1h(con, cfg, symbol):
+def download_candles_1h(con, cfg, symbol, start=None):
+    """Descarga velas de 1h cerradas. `start` solo se usa si no hay velas del símbolo (por defecto, data.start);
+    el registro en vivo lo usa para arrancar con historia reciente en vez de desde 2017."""
     ex = ccxt.binance({"enableRateLimit": True})
     pair = cfg["data"]["ccxt"][symbol]["spot"]
     last = con.execute("SELECT max(ts) FROM candles_1h WHERE symbol=?", [symbol]).fetchone()[0]
-    since = _ms(last) + HOUR_MS if last is not None else _ms(cfg["data"]["start"])
+    since = _ms(last) + HOUR_MS if last is not None else _ms(start or cfg["data"]["start"])
     now_ms = int(time.time() * 1000)
     total = 0
     while since < now_ms:
@@ -49,11 +51,12 @@ def download_candles_1h(con, cfg, symbol):
     print(f"\n{symbol}: {total} velas 1h nuevas")
 
 
-def download_funding(con, cfg, symbol):
+def download_funding(con, cfg, symbol, start=None):
+    """Historial de funding del perpetuo. `start` solo se usa si la tabla está vacía (por defecto, 2019-09-01)."""
     ex = ccxt.binanceusdm({"enableRateLimit": True})
     pair = cfg["data"]["ccxt"][symbol]["perp"]
     last = con.execute("SELECT max(ts) FROM funding WHERE symbol=?", [symbol]).fetchone()[0]
-    since = _ms(last) + 1 if last is not None else _ms("2019-09-01")
+    since = _ms(last) + 1 if last is not None else _ms(start or "2019-09-01")
     now_ms = int(time.time() * 1000)
     total = 0
     while since < now_ms:

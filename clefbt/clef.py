@@ -90,7 +90,7 @@ def call_clef(cfg, state, questions, model=None):
         try:
             r = requests.post(url, headers=headers, json=body, timeout=cfg["clef"]["timeout_s"])
         except requests.RequestException as e:      # red caída o timeout: transitorio
-            last_err = f"{type(e).__name__}: {e}"
+            last_err = redact(f"{type(e).__name__}: {e}")   # la URL lleva el ID de cuenta
             time.sleep(2 ** attempt)
             continue
         if r.ok:
@@ -108,6 +108,16 @@ def call_clef(cfg, state, questions, model=None):
 
 class QuotaExceeded(RuntimeError):
     """Cuota diaria de neuronas agotada (código 4006). La pasada se detiene y es reanudable."""
+
+
+def redact(text):
+    """Quita de un texto el ID de cuenta y el token de Cloudflare (para logs y mensajes de error)."""
+    text = str(text)
+    for var in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
+        v = os.environ.get(var)
+        if v:
+            text = text.replace(v, "***")
+    return text
 
 
 def _error_detail(r):
@@ -147,6 +157,7 @@ def probe(cfg, symbol, con):
 
 
 def run(cfg, con, symbol, start=None, end=None, sample=None, dry=False, source="backtest", model=None):
+    """Pregunta a Clef por las velas pendientes. Devuelve un resumen: pendientes, guardadas, errores y cuota."""
     model = model or cfg["clef"]["model"]
     sv, qv = cfg["clef"]["state_version"], qset_version(cfg)
     c = data.load_candles(con, symbol)
@@ -165,8 +176,9 @@ def run(cfg, con, symbol, start=None, end=None, sample=None, dry=False, source="
     est_tok = (len(build_state(todo.iloc[0])) + len(json.dumps(qs))) // 4 if len(todo) else 0
     print(f"{symbol} {model}: {len(todo)} llamadas pendientes ({len(done)} ya en caché), "
           f"~{est_tok} tokens de entrada cada una, ~{est_tok * len(todo) / 1e6:.1f}M tokens en total")
+    summary = {"pending": len(todo), "cached": len(done), "saved": 0, "errors": 0, "quota": None}
     if dry or not len(todo):
-        return
+        return summary
 
     def work(ts_, row):
         state = build_state(row)
@@ -180,6 +192,7 @@ def run(cfg, con, symbol, start=None, end=None, sample=None, dry=False, source="
             try:
                 ts_, state, probs, resp = fu.result()
                 buf.append((symbol, ts_, model, sv, qv, source, state, json.dumps(probs), json.dumps(resp)))
+                summary["saved"] += 1
             except QuotaExceeded as e:
                 quota_hit = e
                 for other in futs:                      # cancela lo que no ha empezado
@@ -188,16 +201,19 @@ def run(cfg, con, symbol, start=None, end=None, sample=None, dry=False, source="
             except Exception as e:                      # una vela fallida no tumba la pasada
                 errors += 1
                 if errors <= 5:
-                    print(f"\n  error: {e}")
+                    print(f"\n  error: {redact(e)}")
             if len(buf) >= 200 or n == len(futs):
                 _flush(con, buf)
                 buf = []
                 print(f"  {n}/{len(futs)} (errores: {errors})", end="\r")
     _flush(con, buf)                                    # guarda lo ya conseguido antes de parar
+    summary["errors"] = errors
     if quota_hit:
+        summary["quota"] = str(quota_hit)
         print(f"\nCUOTA AGOTADA: {quota_hit}\nLo ya guardado se conserva; repite el comando cuando se libere la cuota.")
-        return
+        return summary
     print(f"\nHecho. Errores: {errors}. Repite el comando para reintentar las que faltan.")
+    return summary
 
 
 def _flush(con, buf):
@@ -212,9 +228,14 @@ def _flush(con, buf):
     con.unregister("_calls")
 
 
-def live(cfg, con, symbol):
-    """Descarga lo último, y pregunta a Clef por la última vela cerrada (registro en vivo, sin operar)."""
-    data.download_candles_1h(con, cfg, symbol)
-    data.download_funding(con, cfg, symbol)
+def live(cfg, con, symbol, bootstrap_start=None, download=True):
+    """Descarga lo último, y pregunta a Clef por la última vela cerrada (registro en vivo, sin operar).
+
+    bootstrap_start: si la base está vacía, descarga desde esa fecha en vez de desde data.start (2017).
+    download=False: no descarga (quien llama ya lo ha hecho, p. ej. para preguntar dos conjuntos seguidos).
+    """
+    if download:
+        data.download_candles_1h(con, cfg, symbol, start=bootstrap_start)
+        data.download_funding(con, cfg, symbol, start=bootstrap_start)
     last = con.execute("SELECT max(ts) FROM candles_1h WHERE symbol=?", [symbol]).fetchone()[0]
-    run(cfg, con, symbol, start=last, source="live")
+    return run(cfg, con, symbol, start=last, source="live")
