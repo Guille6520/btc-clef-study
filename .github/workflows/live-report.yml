@@ -1,0 +1,61 @@
+name: live-report
+
+# Cada lunes copia el informe del registro en vivo (generado por la Lambda en S3) a docs/en-vivo.md y lo
+# publica en main si ha cambiado. Usa el mismo rol OIDC que el despliegue, solo para leer reports/.
+# Mientras no existan las variables AWS_ROLE_ARN y LIVE_BUCKET, el trabajo se salta.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: write
+
+concurrency:
+  group: live-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: ${{ vars.AWS_ROLE_ARN != '' && vars.LIVE_BUCKET != '' }}
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-south-2' }}
+      LIVE_BUCKET: ${{ vars.LIVE_BUCKET }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: live-report
+
+      - name: Descargar el informe
+        id: get
+        run: |
+          if ! err=$(aws s3api head-object --bucket "$LIVE_BUCKET" --key reports/en-vivo.md 2>&1 > /dev/null); then
+            if echo "$err" | grep -q "Not Found"; then
+              echo "::notice::Todavía no hay informe en s3://$LIVE_BUCKET/reports/en-vivo.md; nada que publicar."
+              echo "found=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::No se pudo leer el informe: $err"
+            exit 1
+          fi
+          aws s3 cp "s3://$LIVE_BUCKET/reports/en-vivo.md" docs/en-vivo.md --only-show-errors
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar si ha cambiado
+        if: steps.get.outputs.found == 'true'
+        run: |
+          git add docs/en-vivo.md
+          if git diff --cached --quiet; then
+            echo "El informe no ha cambiado."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Informe semanal del registro en vivo ($(date -u +%Y-%m-%d))"
+          git push

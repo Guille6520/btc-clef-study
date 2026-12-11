@@ -1,0 +1,96 @@
+name: deploy
+
+# Despliega el registro en vivo (template.yaml) en AWS con SAM, asumiendo por OIDC el rol que crea
+# infra/bootstrap-oidc.yaml (sin claves de larga duración). Mientras no exista la variable AWS_ROLE_ARN,
+# el trabajo de despliegue se salta y el flujo sigue en verde.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "clefbt/**"
+      - "live_aws/**"
+      - "template.yaml"
+      - "samconfig.toml"
+      - "config.toml"
+      - "requirements.txt"
+      - ".dockerignore"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-live
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements*.txt
+
+      - name: Instalar dependencias
+        run: pip install -r requirements-dev.txt
+
+      - name: Ejecutar tests
+        run: pytest -q
+
+  deploy:
+    needs: tests
+    if: ${{ vars.AWS_ROLE_ARN != '' }}
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-south-2' }}
+      STACK: btc-clef-live
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Comprobar el correo de alertas
+        env:
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          if [ -z "$ALERT_EMAIL" ]; then
+            echo "::error::Falta el secreto ALERT_EMAIL (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: deploy-btc-clef-live
+
+      - uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
+
+      - name: Construir la imagen
+        run: sam build
+
+      - name: Desplegar
+        env:
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          sam deploy \
+            --stack-name "$STACK" \
+            --region "$AWS_REGION" \
+            --capabilities CAPABILITY_IAM \
+            --s3-bucket "$STACK-sam-$ACCOUNT-$AWS_REGION" \
+            --image-repository "$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$STACK" \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides "AlertEmail=$ALERT_EMAIL"
+
+      - name: Salidas de la pila
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
+            --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output text
