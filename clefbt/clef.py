@@ -237,5 +237,5 @@ def live(cfg, con, symbol, bootstrap_start=None, download=True):
     if download:
         data.download_candles_1h(con, cfg, symbol, start=bootstrap_start)
         data.download_funding(con, cfg, symbol, start=bootstrap_start)
-    last = con.execute("SELECT max(ts) FROM candles_1h WHERE symbol=?", [symbol]).fetchone()[0]
+    last = con.execute("SELECT max(ts) FROM candles_1h WHERE symbol=?", [symbol]).fetchall()[0][0]
     return run(cfg, con, symbol, start=last, source="live")

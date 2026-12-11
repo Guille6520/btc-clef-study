@@ -32,7 +32,7 @@ def download_candles_1h(con, cfg, symbol, start=None):
     el registro en vivo lo usa para arrancar con historia reciente en vez de desde 2017."""
     ex = ccxt.binance({"enableRateLimit": True})
     pair = cfg["data"]["ccxt"][symbol]["spot"]
-    last = con.execute("SELECT max(ts) FROM candles_1h WHERE symbol=?", [symbol]).fetchone()[0]
+    last = con.execute("SELECT max(ts) FROM candles_1h WHERE symbol=?", [symbol]).fetchall()[0][0]
     since = _ms(last) + HOUR_MS if last is not None else _ms(start or cfg["data"]["start"])
     now_ms = int(time.time() * 1000)
     total = 0
@@ -55,7 +55,7 @@ def download_funding(con, cfg, symbol, start=None):
     """Historial de funding del perpetuo. `start` solo se usa si la tabla está vacía (por defecto, 2019-09-01)."""
     ex = ccxt.binanceusdm({"enableRateLimit": True})
     pair = cfg["data"]["ccxt"][symbol]["perp"]
-    last = con.execute("SELECT max(ts) FROM funding WHERE symbol=?", [symbol]).fetchone()[0]
+    last = con.execute("SELECT max(ts) FROM funding WHERE symbol=?", [symbol]).fetchall()[0][0]
     since = _ms(last) + 1 if last is not None else _ms(start or "2019-09-01")
     now_ms = int(time.time() * 1000)
     total = 0

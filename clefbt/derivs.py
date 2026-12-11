@@ -99,7 +99,7 @@ def download_perp(con, symbol):
 
 def download_oi(con, symbol, start="2020-01-01"):
     sym = SYMBOL_BINANCE[symbol]
-    last = con.execute("SELECT max(ts) FROM oi_1h WHERE symbol=?", [symbol]).fetchone()[0]
+    last = con.execute("SELECT max(ts) FROM oi_1h WHERE symbol=?", [symbol]).fetchall()[0][0]
     first = pd.Timestamp(last).normalize() - pd.Timedelta(days=1) if last is not None else pd.Timestamp(start)
     days = pd.date_range(first, pd.Timestamp.utcnow().tz_localize(None).normalize() - pd.Timedelta(days=1))
 
@@ -128,7 +128,7 @@ def download_oi(con, symbol, start="2020-01-01"):
 
 
 def download_dvol(con):
-    last = con.execute("SELECT max(ts) FROM dvol_1h").fetchone()[0]
+    last = con.execute("SELECT max(ts) FROM dvol_1h").fetchall()[0][0]
     start = pd.Timestamp(last) if last is not None else pd.Timestamp("2021-03-01")
     end = pd.Timestamp.utcnow().tz_localize(None)
     rows, t = [], start
