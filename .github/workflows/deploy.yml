@@ -78,6 +78,7 @@ jobs:
       - name: Desplegar
         env:
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          RESERVED_CONCURRENCY: ${{ vars.RESERVED_CONCURRENCY || '1' }}
         run: |
           ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
           sam deploy \
@@ -88,7 +89,7 @@ jobs:
             --image-repository "$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$STACK" \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
-            --parameter-overrides "AlertEmail=$ALERT_EMAIL"
+            --parameter-overrides "AlertEmail=$ALERT_EMAIL" "ReservedConcurrency=$RESERVED_CONCURRENCY"
 
       - name: Salidas de la pila
         run: |
