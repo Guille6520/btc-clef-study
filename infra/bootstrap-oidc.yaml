@@ -1,0 +1,350 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Arranque de btc-clef-study en AWS (se sube UNA vez en la consola de CloudFormation, en la región del registro
+  en vivo, por defecto eu-south-2). Crea el proveedor OIDC de GitHub (opcional), el rol que asumen los flujos
+  de GitHub Actions de la rama main (sin claves de larga duración), el límite de permisos de la Lambda, el
+  bucket de artefactos de SAM y el repositorio ECR de la imagen.
+
+Parameters:
+  GitHubRepo:
+    Type: String
+    Default: Guille6520/btc-clef-study
+    Description: Repositorio propietario/nombre cuyos flujos de la rama main pueden asumir el rol.
+  CreateOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: false si la cuenta ya tiene el proveedor token.actions.githubusercontent.com (solo puede haber uno).
+  AppStackName:
+    Type: String
+    Default: btc-clef-live
+    AllowedPattern: "^[a-z][a-z0-9-]{2,30}$"
+    Description: Nombre de la pila SAM (samconfig.toml). Todos los permisos se limitan a recursos con este prefijo.
+
+Conditions:
+  WithOidcProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: WithOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # Bucket donde `sam deploy` sube la plantilla procesada. Los artefactos viejos caducan a los 30 días.
+  SamArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AppStackName}-sam-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: CaducarArtefactos
+            Status: Enabled
+            ExpirationInDays: 30
+
+  ImageRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Ref AppStackName
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: >-
+          {"rules":[{"rulePriority":1,"description":"Conservar las 3 imagenes mas recientes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":3},
+          "action":{"type":"expire"}}]}
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaDescargaLaImagen
+            Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+            Condition:
+              StringLike:
+                aws:sourceArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}*"
+
+  # Límite de permisos obligatorio para cualquier rol que cree el rol de despliegue: aunque una plantilla
+  # pidiera más, la Lambda nunca podrá hacer nada fuera de esto (evita escalar privilegios desde GitHub).
+  LambdaPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: btc-clef-live-boundary
+      Description: Techo de permisos de la Lambda del registro en vivo.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: BucketDelRegistro
+            Effect: Allow
+            Action: ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-${AWS::AccountId}-*"
+              - !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-${AWS::AccountId}-*/*"
+          - Sid: CredencialesCloudflare
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/btc-clef/*"
+          - Sid: DescifrarSoloViaSSM
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: "*"
+            Condition:
+              StringLike:
+                kms:ViaService: "ssm.*.amazonaws.com"
+          - Sid: Logs
+            Effect: Allow
+            Action: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+            Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}*"
+
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      # Fuera del prefijo ${AppStackName}-: así este rol no puede modificarse a sí mismo con los permisos de abajo.
+      RoleName: !Sub "github-deploy-${AppStackName}"
+      Description: Lo asumen por OIDC los flujos de GitHub Actions de la rama main (despliegue SAM e informe semanal).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - WithOidcProvider
+                - !Ref GitHubOidcProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # solo la rama main (push, workflow_dispatch y schedule en main); ni PRs ni otras ramas
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:ref:refs/heads/main"
+      Policies:
+        - PolicyName: despliegue-sam
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PilaDelRegistro
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:ListStackResources
+                  - cloudformation:GetTemplate
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:ListChangeSets
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*"
+              - Sid: TransformacionSAM
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31"
+              # Estas dos acciones no admiten restringir el recurso.
+              - Sid: LecturaSinRecurso
+                Effect: Allow
+                Action: ["cloudformation:ValidateTemplate", "cloudformation:GetTemplateSummary"]
+                Resource: "*"
+              - Sid: ArtefactosSAM
+                Effect: Allow
+                Action: ["s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+                Resource:
+                  - !GetAtt SamArtifactsBucket.Arn
+                  - !Sub "${SamArtifactsBucket.Arn}/*"
+              - Sid: LoginECR
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: ImagenECR
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:DescribeImages
+                  - ecr:DescribeRepositories
+                  - ecr:GetRepositoryPolicy
+                  - ecr:SetRepositoryPolicy
+                Resource: !GetAtt ImageRepository.Arn
+              - Sid: Lambda
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:ListVersionsByFunction
+                  - lambda:PublishVersion
+                  - lambda:ListTags
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                  - lambda:PutFunctionConcurrency
+                  - lambda:DeleteFunctionConcurrency
+                  - lambda:GetFunctionConcurrency
+                  - lambda:PutFunctionEventInvokeConfig
+                  - lambda:UpdateFunctionEventInvokeConfig
+                  - lambda:DeleteFunctionEventInvokeConfig
+                  - lambda:GetFunctionEventInvokeConfig
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}*"
+              # Crear o cambiar el rol de la Lambda SOLO con el límite de permisos de arriba.
+              - Sid: RolesConLimite
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PutRolePermissionsBoundary
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref LambdaPermissionsBoundary
+              - Sid: RolesGestion
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:DeleteRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*"
+              - Sid: PasarRolSoloALambda
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*"
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+              - Sid: NoQuitarElLimiteNiTocarPoliticas
+                Effect: Deny
+                Action:
+                  - iam:DeleteRolePermissionsBoundary
+                  - iam:CreatePolicyVersion
+                  - iam:DeletePolicy
+                  - iam:SetDefaultPolicyVersion
+                Resource: "*"
+              - Sid: ProgramacionEventBridge
+                Effect: Allow
+                Action:
+                  - events:PutRule
+                  - events:DeleteRule
+                  - events:DescribeRule
+                  - events:EnableRule
+                  - events:DisableRule
+                  - events:PutTargets
+                  - events:RemoveTargets
+                  - events:ListTargetsByRule
+                  - events:TagResource
+                  - events:UntagResource
+                Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${AppStackName}*"
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteRetentionPolicy
+                  - logs:PutMetricFilter
+                  - logs:DeleteMetricFilter
+                  - logs:DescribeMetricFilters
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:TagLogGroup
+                  - logs:ListTagsForResource
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}*:*"
+              # DescribeLogGroups no admite restringir el recurso.
+              - Sid: LogsListado
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: "*"
+              - Sid: Alertas
+                Effect: Allow
+                Action:
+                  - sns:CreateTopic
+                  - sns:DeleteTopic
+                  - sns:GetTopicAttributes
+                  - sns:SetTopicAttributes
+                  - sns:Subscribe
+                  - sns:Unsubscribe
+                  - sns:GetSubscriptionAttributes
+                  - sns:ListSubscriptionsByTopic
+                  - sns:TagResource
+                  - sns:UntagResource
+                  - sns:ListTagsForResource
+                Resource: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AppStackName}*"
+              - Sid: Alarmas
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:TagResource
+                  - cloudwatch:UntagResource
+                  - cloudwatch:ListTagsForResource
+                Resource: !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}*"
+              - Sid: BucketDelRegistro
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:DeleteBucket
+                  - s3:GetBucket*
+                  - s3:PutBucket*
+                  - s3:DeleteBucketPolicy
+                  - s3:GetEncryptionConfiguration
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetLifecycleConfiguration
+                  - s3:PutLifecycleConfiguration
+                  - s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-${AWS::AccountId}-*"
+              # El informe semanal: solo lectura de reports/ en el bucket del registro.
+              - Sid: LeerInforme
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-${AWS::AccountId}-*/reports/*"
+
+Outputs:
+  RoleArn:
+    Description: Pon este valor en la variable AWS_ROLE_ARN del repositorio de GitHub.
+    Value: !GetAtt GitHubDeployRole.Arn
+  SamArtifactsBucket:
+    Description: Bucket de artefactos de SAM (el flujo de despliegue lo calcula solo).
+    Value: !Ref SamArtifactsBucket
+  ImageRepositoryUri:
+    Description: Repositorio ECR de la imagen (el flujo de despliegue lo calcula solo).
+    Value: !GetAtt ImageRepository.RepositoryUri
