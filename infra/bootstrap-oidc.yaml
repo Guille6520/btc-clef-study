@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Arranque de btc-clef-study en AWS (se sube UNA vez en la consola de CloudFormation, en la región del registro
-  en vivo, por defecto eu-south-2). Crea el proveedor OIDC de GitHub (opcional), el rol que asumen los flujos
+  en vivo, por defecto eu-north-1). Crea el proveedor OIDC de GitHub (opcional), el rol que asumen los flujos
   de GitHub Actions de la rama main (sin claves de larga duración), el límite de permisos de la Lambda, el
   bucket de artefactos de SAM y el repositorio ECR de la imagen.
 
@@ -332,6 +332,11 @@ Resources:
                   - s3:PutLifecycleConfiguration
                   - s3:ListBucket
                 Resource: !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-${AWS::AccountId}-*"
+              # El despliegue copia las credenciales de Cloudflare (secretos de GitHub) a SSM como SecureString.
+              - Sid: GuardarCredencialesCloudflare
+                Effect: Allow
+                Action: ["ssm:PutParameter", "ssm:AddTagsToResource"]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/btc-clef/*"
               # El informe semanal: solo lectura de reports/ en el bucket del registro.
               - Sid: LeerInforme
                 Effect: Allow

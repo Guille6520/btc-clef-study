@@ -49,7 +49,7 @@ jobs:
     if: ${{ vars.AWS_ROLE_ARN != '' }}
     runs-on: ubuntu-latest
     env:
-      AWS_REGION: ${{ vars.AWS_REGION || 'eu-south-2' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-north-1' }}
       STACK: btc-clef-live
     steps:
       - uses: actions/checkout@v5
@@ -72,6 +72,22 @@ jobs:
       - uses: aws-actions/setup-sam@v3
         with:
           use-installer: true
+
+      - name: Credenciales de Cloudflare a SSM
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          # Si los secretos existen, se copian (cifrados) a SSM; si no, la Lambda usa los parámetros ya creados.
+          if [ -n "$CF_ACCOUNT_ID" ] && [ -n "$CF_API_TOKEN" ]; then
+            aws ssm put-parameter --name /btc-clef/cloudflare-account-id --type SecureString \
+              --value "$CF_ACCOUNT_ID" --overwrite --region "$AWS_REGION" > /dev/null
+            aws ssm put-parameter --name /btc-clef/cloudflare-api-token --type SecureString \
+              --value "$CF_API_TOKEN" --overwrite --region "$AWS_REGION" > /dev/null
+            echo "Credenciales de Cloudflare guardadas en SSM."
+          else
+            echo "Sin secretos CLOUDFLARE_*: se usan los parámetros SSM existentes."
+          fi
 
       - name: Construir la imagen
         run: sam build

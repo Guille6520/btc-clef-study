@@ -21,7 +21,7 @@ jobs:
     if: ${{ vars.AWS_ROLE_ARN != '' && vars.LIVE_BUCKET != '' }}
     runs-on: ubuntu-latest
     env:
-      AWS_REGION: ${{ vars.AWS_REGION || 'eu-south-2' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-north-1' }}
       LIVE_BUCKET: ${{ vars.LIVE_BUCKET }}
     steps:
       - uses: actions/checkout@v5

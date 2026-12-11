@@ -11,7 +11,7 @@ cached = true
 
 [default.deploy.parameters]
 stack_name = "btc-clef-live"
-region = "eu-south-2"
+region = "eu-north-1"
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true
 fail_on_empty_changeset = false
