@@ -264,7 +264,7 @@ def test_geo_block_gives_a_clear_error_and_does_not_call_clef(env, clef_ok, monk
     with pytest.raises(RuntimeError) as exc:
         handler.run_once(s3, FakeSSM(), cfg=env)
     msg = str(exc.value)
-    assert "HTTP 451" in msg and "eu-south-2" in msg and "GeoBlocked" in msg
+    assert "HTTP 451" in msg and "eu-north-1" in msg and "GeoBlocked" in msg
     assert clef_ok == []
     js = json.loads(s3.text("reports/en-vivo.json"))
     assert js["errors"] and "ubicación" in js["errors"][0]
