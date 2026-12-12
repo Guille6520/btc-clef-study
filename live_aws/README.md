@@ -4,8 +4,7 @@ Una Lambda pregunta a Clef cada hora por la última vela cerrada de BTC y guarda
 validación sin fuga posible: esas velas no pueden estar en los datos con los que se entrenó el modelo. El
 informe se publica cada semana en [`docs/en-vivo.md`](../docs/en-vivo.md).
 
-> **Estado:** preparado y probado offline, **todavía sin desplegar**. Mientras no se configure la cuenta de
-> AWS, los flujos de despliegue y del informe se saltan sin fallar.
+> **Estado:** desplegado en AWS.
 
 ## Qué hace
 
