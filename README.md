@@ -121,8 +121,7 @@ cerrada con los dos conjuntos de preguntas (`tpsl` y `dir`), con el mismo estado
 guarda las respuestas en S3. Se despliega con SAM desde GitHub Actions (OIDC, sin claves) y el informe se publicará cada lunes en
 [`docs/en-vivo.md`](docs/en-vivo.md).
 
-**Desplegado el 12-12-2026** en eu-north-1: registra desde esa fecha, así que aún no hay resultados que mirar
-(hacen falta meses). El coste previsto está dentro de la capa gratuita de AWS
+**Desplegado en AWS** (eu-north-1). Todavía no hay resultados que mirar: hacen falta meses de registro. El coste previsto está dentro de la capa gratuita de AWS
 (estimación y pasos de configuración en [`live_aws/README.md`](live_aws/README.md)).
 
 ## Limitaciones conocidas
@@ -215,7 +214,7 @@ docs/                resultados, gráficos (img/) y make_charts.py que los gener
 - Gestión de riesgo con la volatilidad predicha: dimensionar posiciones y colocar stops según la volatilidad esperada, y medir la mejora en Sharpe y caída.
 - Simular el fill de órdenes límite (selección adversa) para saber si las comisiones *maker* son alcanzables.
 - Variante del estado de Clef sin mencionar el activo (`state_version` v2) y Clef como *feature* junto al modelo clásico.
-- Dejar correr el registro en vivo (desplegado en AWS desde el 12-12-2026) meses antes de mirar resultados: es la única validación sin fuga.
+- Dejar correr el registro en vivo (desplegado en AWS) meses antes de mirar resultados: es la única validación sin fuga.
 - Evaluar la reserva ciega **una sola vez**, cuando haya una estrategia decidida.
 
 ## Licencia
