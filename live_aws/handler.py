@@ -125,7 +125,7 @@ def binance(fn, *args, **kw):
         if code:
             raise GeoBlocked(
                 f"Binance ha rechazado la petición por ubicación (HTTP {code}). La Lambda debe correr en una región "
-                f"que Binance no bloquee (por defecto eu-south-2); las regiones de EE. UU. están bloqueadas. "
+                f"que Binance no bloquee (por ejemplo eu-north-1); las regiones de EE. UU. están bloqueadas. "
                 f"Cambia AWS_REGION y vuelve a desplegar. Detalle: {str(e)[:200]}") from e
         raise
 

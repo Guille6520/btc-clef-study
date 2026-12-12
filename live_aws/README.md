@@ -44,8 +44,10 @@ Decisiones:
 - **Cuota agotada** de Workers AI (código 4006): no es un fallo, se registra `QUOTA_EXCEEDED`, se sube lo que
   haya y salta una alarma propia. Cualquier otro error sube la base y el resumen y después hace fallar la
   invocación (alarma y un reintento de Lambda).
-- **Binance bloquea EE. UU.** Por eso la región por defecto es eu-south-2 (España). Un HTTP 451/403 se
-  convierte en un error que lo explica.
+- **Binance bloquea EE. UU.** Por eso la región es europea: eu-north-1 (Estocolmo), la que permite la cuenta
+  donde está desplegado. Un HTTP 451/403 se convierte en un error que lo explica.
+- **Sin concurrencia reservada.** Las cuentas nuevas no admiten reservarla (`RESERVED_CONCURRENCY=0`); con una
+  invocación por hora de unos segundos no hay solapes en la práctica.
 
 ## Coste estimado
 
@@ -57,42 +59,37 @@ Decisiones:
 | SSM, KMS, CloudWatch, SNS | 2 parámetros estándar, 3 alarmas, logs 30 días, algún correo | 0 (capa gratuita) |
 | Workers AI | 48 llamadas/día × ~2,5 neuronas ≈ 120 de las 10.000 neuronas diarias gratuitas | 0 |
 
-En total, previsiblemente **menos de 0,20 USD al mes**. El presupuesto de 5 USD (`infra/budget.yaml`) avisa por
-correo al 80 % del gasto real y al 100 % del previsto. Ojo: la cuota de Workers AI es **por cuenta**; un
+En total, previsiblemente **menos de 0,20 USD al mes**. El presupuesto opcional de 5 USD (`infra/budget.yaml`) avisa
+por correo al 80 % del gasto real y al 100 % del previsto. Ojo: la cuota de Workers AI es **por cuenta**; un
 backtest grande el mismo día puede agotarla y dejar horas sin registrar (lo avisa la alarma de cuota).
 
 ## Puesta en marcha (una sola vez)
 
 **a) Cloudflare:** nada nuevo. Se usan el mismo ID de cuenta y el mismo token de Workers AI que en local.
 
-**b) AWS: activar la región y crear el arranque.**
+**b) AWS: crear el arranque** (región **eu-north-1**, o la europea que permita tu cuenta).
 
-1. eu-south-2 (España) es una región *opt-in*: en la consola, menú de la cuenta (arriba a la derecha) >
-   **Account** > sección **AWS Regions** > *Europe (Spain) eu-south-2* > **Enable**. Tarda unos minutos.
-2. Cambia la consola a **Europe (Spain)**. **CloudFormation > Create stack > With new resources** > *Upload a
-   template file* > `infra/bootstrap-oidc.yaml`. Nombre de la pila: `btc-clef-bootstrap`. Deja los parámetros
-   por defecto (pon `CreateOidcProvider = false` solo si la cuenta ya tiene el proveedor de GitHub). Marca
-   *I acknowledge that AWS CloudFormation might create IAM resources with custom names* y crea la pila.
-3. En la pestaña **Outputs**, copia `RoleArn`.
-4. Presupuesto: cambia la consola a **US East (N. Virginia)** y sube del mismo modo `infra/budget.yaml`
-   (pila `btc-clef-budget`, con tu correo). `AWS::Budgets::Budget` no existe en eu-south-2; el presupuesto es
-   global y cuenta todas las regiones. Alternativa: *Billing > Budgets > Create budget > Monthly cost budget*.
+1. **CloudFormation > Create stack > With new resources** > *Upload a template file* >
+   `infra/bootstrap-oidc.yaml`. Nombre de la pila: `btc-clef-bootstrap`. Revisa los parámetros: `GitHubRepo`
+   y `GitHubImmutableRepo`, el prefijo que devuelve
+   `gh api repos/OWNER/REPO/actions/oidc/customization/sub` (campo `sub_claim_prefix` sin `repo:`; GitHub usa
+   este formato inmutable por defecto en repos nuevos). Pon `CreateOidcProvider = false` solo si la cuenta ya
+   tiene el proveedor de GitHub. Marca el reconocimiento de recursos de IAM y crea la pila.
+2. En la pestaña **Outputs**, copia `RoleArn`.
+3. Presupuesto (opcional si la cuenta ya tiene un límite de gasto): sube `infra/budget.yaml` en us-east-1, o
+   *Billing > Budgets > Create budget > Monthly cost budget*.
 
-**c) Credenciales de Cloudflare en SSM** (en **Europe (Spain)**): **Systems Manager > Parameter Store >
-Create parameter**, dos veces:
-
-| Name | Tier | Type | Value |
-|---|---|---|---|
-| `/btc-clef/cloudflare-account-id` | Standard | SecureString (clave `alias/aws/ssm`) | el ID de cuenta de Cloudflare |
-| `/btc-clef/cloudflare-api-token` | Standard | SecureString (clave `alias/aws/ssm`) | el token de Workers AI |
+**c) Credenciales de Cloudflare:** no hace falta tocar SSM en la consola. Se guardan como secretos de GitHub
+y el flujo de despliegue las copia a SSM Parameter Store como SecureString (`/btc-clef/cloudflare-account-id`
+y `/btc-clef/cloudflare-api-token`), de donde las lee la Lambda.
 
 **d) GitHub** (*Settings > Secrets and variables > Actions*):
 
-- Variables: `AWS_ROLE_ARN` = el `RoleArn` del paso b; `AWS_REGION` = `eu-south-2` (opcional, es el valor por
-  defecto).
-- Secreto: `ALERT_EMAIL` = el correo para las alarmas.
+- Variables: `AWS_ROLE_ARN` = el `RoleArn` del paso b; `AWS_REGION` = `eu-north-1`;
+  `RESERVED_CONCURRENCY` = `0` en cuentas nuevas.
+- Secretos: `ALERT_EMAIL` (correo de las alarmas), `CLOUDFLARE_ACCOUNT_ID` y `CLOUDFLARE_API_TOKEN`.
 - Después del primer despliegue: variable `LIVE_BUCKET` = la salida `BucketName` de la pila `btc-clef-live`
-  (`btc-clef-live-<id de cuenta>-eu-south-2`).
+  (`btc-clef-live-<id de cuenta>-<región>`).
 
 **e) Desplegar:** *Actions > deploy > Run workflow* (o cualquier push a main que toque el código). Pasa los
 tests, construye la imagen y la despliega. La primera invocación llega en el minuto 3 de la hora siguiente;
